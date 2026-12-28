@@ -479,6 +479,9 @@
         <button class="team-tab-btn" data-group="u1011">U10-U11</button>
       </div>
       <div class="team-tabs">
+        <button class="team-tab-btn" data-group="u13">U13</button>
+      </div>
+      <div class="team-tabs">
         <button class="team-tab-btn" data-global="1">📊 Stats globales</button>
       </div>
     </div>
@@ -509,10 +512,13 @@
 const DATA_FILES = { eq1: 'data_equipe1.xlsx', eq2: 'data_equipe2.xlsx' };
 const ENTRAINEMENTS_FILE = 'entrainements.xlsx';
 const TEAM_LABELS = { eq1: 'Équipe 1', eq2: 'Équipe 2' };
-const TRAINING_TAGS = { eq1: /U18-1/i, eq2: /U18-2/i, u1011: /U10-U11/i, u1415: /U14-15|U14-U15/i };
+const TRAINING_TAGS = { eq1: /U18-1/i, eq2: /U18-2/i, u1011: /U10-U11/i, u1415: /U14-15|U14-U15/i, u13: /U13/i };
+const MATCH_FILE = 'match.xlsx'; // matchs issus de Spond (convoqués, adversaire, lieu) + buteurs saisis à la main
+// Équipes toujours affichées pour une catégorie, même sans match encore joué.
+const YOUTH_FIXED_TEAMS = { u13: ['FC 1', 'FC 2', 'FC 3', 'FC 4'] };
 
 const YOUTH_ROSTER_FILE = 'Effectif.xlsx';
-const YOUTH_LABELS = { u1011: 'U10-U11', u1415: 'U14-U15' };
+const YOUTH_LABELS = { u1011: 'U10-U11', u1415: 'U14-U15', u13: 'U13' };
 const YOUTH_MATCH_FILES = { u1011: 'data_U10-11.xlsx', u1415: 'data_U14-15.xlsx' };
 
 function makeEmptyState(teamKey) {
@@ -544,10 +550,11 @@ let entrainementsData = { sessions: [], players: [] };
 let topLevel = 'u18';
 let state = makeEmptyState('eq2');
 
-let youthRosters = { u1011: [], u1415: [] };
-let youthMatchData = { u1011: null, u1415: null };
-let youthMatchError = { u1011: null, u1415: null };
-let youthSelectedMatch = { u1011: null, u1415: null };
+let youthRosters = { u1011: [], u1415: [], u13: [] };
+let youthMatchData = { u1011: null, u1415: null, u13: null };
+let youthMatchError = { u1011: null, u1415: null, u13: null };
+let youthSelectedMatch = { u1011: null, u1415: null, u13: null };
+let spondData = { matches: [], convocations: [], buts: [] };
 let youthGroup = null; // null while in "seniors" mode
 
 let topScorersChart = null;
@@ -585,6 +592,25 @@ async function loadEntrainements() {
   const buf = await res.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array', cellDates: true });
   return parseEntrainements(wb, TRAINING_TAGS);
+}
+
+async function loadSpondMatches() {
+  const res = await fetch(MATCH_FILE, { cache: 'no-store' });
+  if (!res.ok) throw new Error('fichier introuvable (' + res.status + ')');
+  const buf = await res.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  const str = v => (v == null ? '' : String(v).trim());
+  const matches = sheetRows(wb, 'Matchs').slice(1).filter(r => r && r[0] && isDateLike(r[1])).map(r => ({
+    key: str(r[0]), date: r[1], heure: str(r[2]), cat: str(r[3]), team: str(r[4]), adversaire: str(r[5]), lieu: str(r[6]) || '—',
+    competition: str(r[7]) || '—', scoreNous: (r[8] === '' || r[8] == null) ? null : Number(r[8]),
+    scoreAdv: (r[9] === '' || r[9] == null) ? null : Number(r[9]), label: str(r[11]),
+  }));
+  const convocations = sheetRows(wb, 'Convocations').slice(1).filter(r => r && r[0] && r[4])
+    .map(r => ({ key: str(r[0]), joueur: str(r[4]), convoque: normOuiNon(str(r[5])), motif: str(r[6]) || null }));
+  const buts = sheetRows(wb, 'Buts').slice(1).filter(r => r && isDateLike(r[0]) && (r[4] || r[6]))
+    .map(r => ({ date: r[0], cat: str(r[1]), team: str(r[2]), minute: (r[3] === '' || r[3] == null) ? null : Number(r[3]),
+      buteur: str(r[4]) || null, passeur: str(r[5]) || null, camp: /^adv/i.test(str(r[6])) ? 'Adverse' : 'Nous', type: str(r[7]) || null }));
+  return { matches, convocations, buts };
 }
 
 async function loadYouthRosters() {
@@ -739,9 +765,9 @@ function parseYouthGardien(wb) {
 async function init() {
   const results = await Promise.allSettled([
     loadTeam('eq1'), loadTeam('eq2'), loadEntrainements(), loadYouthRosters(),
-    loadYouthMatchData('u1011'), loadYouthMatchData('u1415'),
+    loadYouthMatchData('u1011'), loadYouthMatchData('u1415'), loadSpondMatches(),
   ]);
-  const [r1, r2, r3, r4, r5, r6] = results;
+  const [r1, r2, r3, r4, r5, r6, r7] = results;
   if (r1.status === 'fulfilled') teamData.eq1 = r1.value; else teamError.eq1 = r1.reason;
   if (r2.status === 'fulfilled') teamData.eq2 = r2.value; else teamError.eq2 = r2.reason;
   if (r3.status === 'fulfilled') entrainementsData = r3.value;
@@ -750,6 +776,9 @@ async function init() {
   else console.warn('Effectifs jeunes non chargés :', r4.reason && r4.reason.message);
   if (r5.status === 'fulfilled') youthMatchData.u1011 = r5.value; else youthMatchError.u1011 = r5.reason;
   if (r6.status === 'fulfilled') youthMatchData.u1415 = r6.value; else youthMatchError.u1415 = r6.reason;
+  if (r7.status === 'fulfilled') spondData = r7.value;
+  else console.warn('Fichier match non chargé :', r7.reason && r7.reason.message);
+  applySpondData();
 
   if (!teamData.eq1 && !teamData.eq2) {
     document.getElementById('app').innerHTML =
@@ -782,6 +811,80 @@ async function init() {
   goHome();
 }
 
+// ---------------------------------------------------------------
+// Matchs issus de Spond (match.xlsx) : ajoutés aux anciens fichiers, qui restent la référence du passé.
+// ---------------------------------------------------------------
+function applySpondData() {
+  const sd = spondData;
+  const byKey = new Map();
+  sd.convocations.forEach(c => { if (!byKey.has(c.key)) byKey.set(c.key, []); byKey.get(c.key).push(c); });
+  const GROUPS = [
+    { cat: 'U18', team: 'Équipe 1', kind: 'eq1' },
+    { cat: 'U14-U15', kind: 'u1415' },
+    { cat: 'U10-U11', kind: 'u1011' },
+    { cat: 'U13', kind: 'u13' },
+  ];
+  if (!youthMatchData.u13) youthMatchData.u13 = { matches: [], convocations: [], buts: [], cartons: [], gardien: [] };
+  GROUPS.forEach(g => {
+    const mine = sd.matches.filter(m => m.cat === g.cat && (!g.team || m.team === g.team))
+      .sort((a, b) => a.date - b.date || a.heure.localeCompare(b.heure));
+    const target = g.kind === 'eq1' ? teamData.eq1 : youthMatchData[g.kind];
+    if (!target || !mine.length) return;
+    let next = target.matches.reduce((mx, m) => Math.max(mx, Number(m.numero) || 0), 0) + 1;
+    mine.forEach(m => {
+      // déjà dans l'ancien fichier (même jour, même équipe) : on le laisse tel quel
+      if (target.matches.some(x => isDateLike(x.date) && sameDay(x.date, m.date) && (g.kind === 'eq1' || x.equipe === m.team))) return;
+      const numero = next++;
+      const convs = (byKey.get(m.key) || []);
+      const goals = sd.buts.filter(b => b.cat === m.cat && b.team === m.team && sameDay(b.date, m.date));
+      const nous = goals.filter(b => b.camp === 'Nous').length, adv = goals.filter(b => b.camp !== 'Nous').length;
+      const scoreNous = m.scoreNous != null ? m.scoreNous : (goals.length ? nous : null);
+      const scoreAdv = m.scoreAdv != null ? m.scoreAdv : (goals.length ? adv : null);
+      const oui = convs.filter(c => c.convoque === 'Oui');
+      target.matches.push(Object.assign({ numero, date: m.date, adversaire: m.adversaire, competition: m.competition, lieu: m.lieu,
+        scoreNous, scoreAdv, convoques: oui.length, spond: true },
+        g.kind === 'eq1' ? { duree: null, renforts: 0, niveau: 'Inconnu' } : { equipe: m.team, titulaires: null }));
+      convs.forEach(c => target.convocations.push(g.kind === 'eq1'
+        ? { numero, joueur: c.joueur, convoque: c.convoque, motif: c.motif, titulaire: null, equipe: 'Équipe 1', minEntree: null, minSortie: null, tempsJeu: null }
+        : { numero, joueur: c.joueur, convoque: c.convoque, titulaire: null, motif: c.motif }));
+      goals.forEach(b => target.buts.push(g.kind === 'eq1'
+        ? { numero, minute: b.minute, buteur: b.buteur, passeur: b.passeur, camp: b.camp, type: b.type }
+        : { numero, buteur: b.buteur, passeur: b.passeur, camp: b.camp, type: b.type }));
+      if (g.kind === 'eq1') {
+        // cumul de la saison : l'onglet Excel ne connaît pas ces matchs, on les ajoute ici
+        const newGoals = goals.filter(b => b.camp === 'Nous');
+        const player = nom => {
+          let p = target.players.find(x => x.nom === nom);
+          if (!p) { p = { nom, equipe: 'Équipe 1', matchsJoues: 0, buts: 0, tete: 0, penalty: 0, coupFranc: 0, passes: 0, jaunes: 0, rouges: 0, tempsJeu: 0, convocations: 0, titularisations: 0, tauxConv: null, tauxTit: null, tempsMoyen: 0 }; target.players.push(p); }
+          return p;
+        };
+        oui.forEach(c => { const p = player(c.joueur); p.convocations++; p.matchsJoues++; });
+        newGoals.forEach(b => {
+          if (b.buteur) { const p = player(b.buteur); p.buts++; if (/t[êe]te/i.test(b.type || '')) p.tete++; else if (/pen/i.test(b.type || '')) p.penalty++; else if (/^(cf|coup)/i.test(b.type || '')) p.coupFranc++; }
+          if (b.passeur) player(b.passeur).passes++;
+        });
+      }
+    });
+    if (g.kind === 'eq1') {
+      const n = target.matches.length;
+      target.players.forEach(p => { p.tauxConv = n ? p.convocations / n : null; if (p.titularisations) p.tauxTit = p.convocations ? p.titularisations / p.convocations : p.tauxTit; });
+    }
+    // nouveaux joueurs jeunes (absents de l'effectif) : ajoutés à la liste
+    if (g.kind !== 'eq1' && g.kind !== 'u13') {
+      const known = new Set((youthRosters[g.kind] || []).map(normalizeName));
+      target.convocations.forEach(c => { const k = normalizeName(c.joueur); if (!known.has(k)) { known.add(k); (youthRosters[g.kind] = youthRosters[g.kind] || []).push(c.joueur); } });
+    }
+  });
+  // Effectif U13 : joueurs vus dans un match U13 ou présents à un entraînement U13
+  const names = new Map();
+  (youthMatchData.u13.convocations || []).forEach(c => names.set(normalizeName(c.joueur), c.joueur));
+  const u13Sessions = entrainementsData.sessions.filter(s => s.team === 'u13');
+  entrainementsData.players.forEach(p => {
+    if (u13Sessions.some(s => p.presence[s.colIndex])) names.set(normalizeName(p.nom), names.get(normalizeName(p.nom)) || p.nom);
+  });
+  youthRosters.u13 = Array.from(names.values()).sort((a, b) => a.localeCompare(b, 'fr'));
+}
+
 function clearAllTabActive() {
   document.querySelectorAll('.team-tab-btn').forEach(b => b.classList.remove('active'));
 }
@@ -808,7 +911,7 @@ function buildGlobalTeams() {
       matches: td.matches, buts: td.buts, cartons: td.cartons, convs: td.convocations || [],
     });
   });
-  ['u1415', 'u1011'].forEach(k => {
+  ['u1415', 'u1011', 'u13'].forEach(k => {
     const d = youthMatchData[k];
     if (!d) return;
     const teams = [...new Set(d.matches.map(m => m.equipe || '—'))].sort();
@@ -910,7 +1013,7 @@ function drawConvGrid(holder, p) {
         ${p.ms.map(m => `<th title="${escapeHtml(m.adversaire || '')}">${isDateLike(m.date) ? fmtDateShort(m.date) : '#' + m.numero}</th>`).join('')}
         <th>Conv.</th><th>%</th></tr></thead>
       <tbody>${p.players.map(x => `<tr><td class="nm">${escapeHtml(x.nom)}</td>
-        ${p.ms.map(m => { const v = x.byMatch.get(m.numero); return `<td class="c ${v === 't' ? 't' : v === 'r' ? 'r' : 'n'}" title="${v === 't' ? 'Titulaire' : v === 'r' ? 'Convoqué' : 'Non convoqué'}"></td>`; }).join('')}
+        ${p.ms.map(m => { const v = x.byMatch.get(m.numero); const c = v ? (hasTit ? v : 't') : 'n'; return `<td class="c ${c}" title="${!v ? 'Non convoqué' : (hasTit ? (v === 't' ? 'Titulaire' : 'Convoqué') : 'Convoqué')}"></td>`; }).join('')}
         <td class="num">${x.n}/${p.nbMatchs}</td><td class="num">${Math.round(x.n * 100 / p.nbMatchs)}%</td></tr>`).join('')}</tbody></table>
       <div class="heat-legend">${hasTit ? '<span><i style="background:#1E5631"></i>Titulaire</span><span><i style="background:#8FBF9C"></i>Remplaçant / convoqué</span>' : '<span><i style="background:#1E5631"></i>Convoqué</span>'}<span><i style="background:#EEF0EC;border:1px solid #D5D9D3"></i>Non convoqué</span></div>`;
   }
@@ -995,6 +1098,7 @@ function renderGlobalStats() {
     { key: 'eq2', label: 'U18 · Équipe 2', roster: teamData.eq2 ? teamData.eq2.players.filter(p => p.equipe === TEAM_LABELS.eq2).map(p => p.nom) : [] },
     { key: 'u1415', label: 'U14-U15', roster: youthRosters.u1415 || [] },
     { key: 'u1011', label: 'U10-U11', roster: youthRosters.u1011 || [] },
+    { key: 'u13', label: 'U13', roster: youthRosters.u13 || [] },
   ].map(g => {
     const sessions = entrainementsData.sessions.filter(s => s.team === g.key);
     // Joueurs jamais venus à l'entraînement exclus ; présence comptée à partir de la 1re présence.
@@ -1104,7 +1208,7 @@ function renderGlobalStats() {
   // ---------- Graphiques ----------
   if (typeof Chart === 'undefined') return;
   const GREEN = '#1E5631', GREEN_L = '#3F8351', BRICK = '#A93F2B', GREY = '#9BA39D', BLUE = '#2B5C8A', GOLD = '#B8860B';
-  const catColor = { 'U18': GREEN, 'U14-U15': BLUE, 'U10-U11': GOLD };
+  const catColor = { 'U18': GREEN, 'U14-U15': BLUE, 'U10-U11': GOLD, 'U13': '#7A4E9B' };
   const mk = (id, cfg) => {
     const canvas = document.getElementById(id);
     if (!canvas) return;
@@ -1184,7 +1288,7 @@ function renderGlobalStats() {
   if (trainOk.length) {
     mk('g-train', {
       type: 'bar',
-      data: { labels: trainOk.map(g => g.label), datasets: [{ label: 'Présence moyenne (%)', data: trainOk.map(g => Math.round(g.avg * 100)), backgroundColor: trainOk.map(g => g.key === 'u1415' ? BLUE : (g.key === 'u1011' ? GOLD : GREEN_L)) }] },
+      data: { labels: trainOk.map(g => g.label), datasets: [{ label: 'Présence moyenne (%)', data: trainOk.map(g => Math.round(g.avg * 100)), backgroundColor: trainOk.map(g => g.key === 'u1415' ? BLUE : (g.key === 'u1011' ? GOLD : (g.key === 'u13' ? '#7A4E9B' : GREEN_L))) }] },
       options: Object.assign({}, commonOpts, { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, ticks: { callback: v => v + '%' } } } }),
       plugins: [valueLabelsPlugin],
     });
@@ -1552,7 +1656,7 @@ function renderMatchTable(matches) {
           <td>${escapeHtml(m.lieu)}</td>
           <td class="num">${score}</td>
           <td>${r ? `<span class="badge ${r}">${resultatLabel(r)}</span>` : '—'}</td>
-          <td class="num">${m.convoques != null ? m.convoques : '—'}${m.renforts ? ` <small>(${m.renforts} renf.)</small>` : ''}</td>
+          <td class="num">${m.convoques != null ? m.convoques : '—'}${m.renforts && state.teamKey !== 'eq1' ? ` <small>(${m.renforts} renf.)</small>` : ''}</td>
           <td class="detail-link">Détail →</td>
         </tr>`;
       }).join('')}
@@ -1707,17 +1811,23 @@ function renderMatchDetail() {
       <video id="match-video" controls style="width:100%;max-width:640px;border-radius:6px;display:block;margin:0 auto;background:#000;"></video>
     </div>
 
-    <h3 style="font-family:'Oswald',sans-serif;font-size:17px;margin:0 0 12px;">Composition</h3>
-    <div class="lineup-grid">
+    <h3 style="font-family:'Oswald',sans-serif;font-size:17px;margin:0 0 12px;">${titulaires.length ? 'Composition' : 'Convoqués'}</h3>
+    ${titulaires.length ? `<div class="lineup-grid">
       <div class="lineup-col">
         <h4>Onze de départ</h4>
-        ${titulaires.length ? titulaires.map(p => lineupPlayerHtml(numero, p, gardiensMatch.includes(p.joueur))).join('') : '<div class="lineup-empty">Non renseigné</div>'}
+        ${titulaires.map(p => lineupPlayerHtml(numero, p, gardiensMatch.includes(p.joueur))).join('')}
       </div>
       <div class="lineup-col bench">
         <h4>Remplaçants</h4>
         ${remplacants.length ? remplacants.map(p => lineupPlayerHtml(numero, p, gardiensMatch.includes(p.joueur))).join('') : '<div class="lineup-empty">Aucun</div>'}
       </div>
-    </div>
+    </div>` : `<div class="lineup-grid" style="grid-template-columns:1fr;">
+      <div class="lineup-col">
+        <h4>Joueurs convoqués (${remplacants.length})</h4>
+        ${remplacants.length ? remplacants.map(p => { const s = statsJoueurMatch(numero, p.joueur);
+          return `<div class="lineup-player"><span class="name">${escapeHtml(p.joueur)}<span class="badges">${badgesHtml(s)}</span></span></div>`; }).join('') : '<div class="lineup-empty">Non renseigné</div>'}
+      </div>
+    </div>`}
     ${absents.length ? `<div class="absents">Non convoqués : ${absents.map(a => escapeHtml(a.joueur) + (a.motif ? ` (${escapeHtml(a.motif)})` : '')).join(', ')}</div>` : ''}
 
     <h3 style="font-family:'Oswald',sans-serif;font-size:17px;margin:32px 0 16px;">Chronologie du match</h3>
@@ -2058,6 +2168,8 @@ const SORTABLE_COLS = [
 const U18_SORTABLE_COLS = [
   { key: 'nom', label: 'Joueur' },
   { key: 'matchsJoues', label: 'MJ', num: true },
+  { key: 'mjEq1', label: 'MJ Éq. 1', num: true },
+  { key: 'mjEq2', label: 'MJ Éq. 2', num: true },
   { key: 'tauxConvEq1', label: '⚽ % Éq. 1', num: true, group: 'match' },
   { key: 'tauxConvEq2', label: '⚽ % Éq. 2', num: true, group: 'match' },
   { key: 'trainCount', label: '🏃 Séances', num: true, group: 'train' },
@@ -2112,10 +2224,11 @@ function mergedU18Players() {
     td.players.forEach(p => {
       let cur = map.get(p.nom);
       if (!cur) {
-        cur = { nom: p.nom, equipe: p.equipe, matchsJoues: 0, buts: 0, tete: 0, penalty: 0, coupFranc: 0, passes: 0, jaunes: 0, rouges: 0, tempsJeu: 0, convocations: 0, convocationsEq1: 0, convocationsEq2: 0, tauxConvEq1: null, tauxConvEq2: null, champMatchesEq1: 0, champMatchesEq2: 0 };
+        cur = { nom: p.nom, equipe: p.equipe, matchsJoues: 0, buts: 0, tete: 0, penalty: 0, coupFranc: 0, passes: 0, jaunes: 0, rouges: 0, tempsJeu: 0, mjEq1: 0, mjEq2: 0, convocations: 0, convocationsEq1: 0, convocationsEq2: 0, tauxConvEq1: null, tauxConvEq2: null, champMatchesEq1: 0, champMatchesEq2: 0 };
         map.set(p.nom, cur);
       }
       cur.matchsJoues += p.matchsJoues || 0;
+      if (key === 'eq1') cur.mjEq1 += p.matchsJoues || 0; else cur.mjEq2 += p.matchsJoues || 0;
       // Buts / passes décisives : plus comptabilisés pour l'Équipe 1 dans la vue U18.
       if (key !== 'eq1') {
         cur.buts += p.buts || 0;
@@ -2230,11 +2343,13 @@ function renderU18PlayerTable() {
       ${players.map((p, i) => {
         const teamBreak = i > 0 && p.equipe !== players[i - 1].equipe;
         const teamLabelRow = (i === 0 || teamBreak)
-          ? `<tr class="team-label"><td colspan="15">${escapeHtml(p.equipe)}</td></tr>`
+          ? `<tr class="team-label"><td colspan="17">${escapeHtml(p.equipe)}</td></tr>`
           : '';
         return teamLabelRow + `<tr${teamBreak ? ' class="team-break"' : ''}>
         <td>${escapeHtml(p.nom)}</td>
         <td class="num">${p.matchsJoues}</td>
+        <td class="num">${p.mjEq1}</td>
+        <td class="num">${p.mjEq2}</td>
         <td class="num col-match group-start">${p.tauxConvEq1 != null ? Math.round(p.tauxConvEq1*100)+'%' : '—'}</td>
         <td class="num col-match">${p.tauxConvEq2 != null ? Math.round(p.tauxConvEq2*100)+'%' : '—'}</td>
         <td class="num col-train group-start">${p.trainCount}</td>
@@ -2249,7 +2364,7 @@ function renderU18PlayerTable() {
         <td class="num">${p.jaunes}</td>
         <td class="num">${p.rouges}</td>
       </tr>`;
-      }).join('') || '<tr><td colspan="15" class="empty">Aucun joueur ne correspond à ce filtre.</td></tr>'}
+      }).join('') || '<tr><td colspan="17" class="empty">Aucun joueur ne correspond à ce filtre.</td></tr>'}
     </tbody>`;
 
   table.querySelectorAll('th.sortable').forEach(th => {
@@ -2544,21 +2659,23 @@ function renderYouthMatchTable(key) {
     </tbody>`;
     return;
   }
+  const showComp = matches.some(m => m.competition && m.competition !== '—');
+  const showTit = matches.some(m => m.titulaires);
   table.innerHTML = `
     <thead><tr>
-      <th>Date</th><th>Équipe</th><th>Adversaire</th><th>Compétition</th><th>Lieu</th>
-      <th class="num">Score</th><th class="num">Convoqués</th><th class="num">Titulaires</th>
+      <th>Date</th><th>Équipe</th><th>Adversaire</th>${showComp ? '<th>Compétition</th>' : ''}<th>Lieu</th>
+      <th class="num">Score</th><th class="num">Convoqués</th>${showTit ? '<th class="num">Titulaires</th>' : ''}
     </tr></thead>
     <tbody>
       ${matches.map(m => `<tr>
         <td>${fmtDate(m.date)}</td>
         <td>${escapeHtml(m.equipe || '—')}</td>
         <td>${escapeHtml(m.adversaire || '—')}</td>
-        <td>${escapeHtml(m.competition || '—')}</td>
+        ${showComp ? `<td>${escapeHtml(m.competition || '—')}</td>` : ''}
         <td>${escapeHtml(m.lieu || '—')}</td>
         <td class="num">${m.scoreNous != null ? m.scoreNous : '—'} - ${m.scoreAdv != null ? m.scoreAdv : '—'}</td>
         <td class="num">${m.convoques != null ? m.convoques : '—'}</td>
-        <td class="num">${m.titulaires != null ? m.titulaires : '—'}</td>
+        ${showTit ? `<td class="num">${m.titulaires != null ? m.titulaires : '—'}</td>` : ''}
       </tr>`).join('')}
     </tbody>`;
 }
@@ -2604,6 +2721,7 @@ function renderYouthMatchDetail(key, numero) {
 
   const isU1011 = key === 'u1011';
   const convoques = conv.filter(c => c.convoque === 'Oui');
+  const noTit = isU1011 || !convoques.some(c => c.titulaire === 'Oui');
   function playerLine(c) {
     const s = youthStatsForPlayer(data, numero, c.joueur);
     const badges = [];
@@ -2621,7 +2739,7 @@ function renderYouthMatchDetail(key, numero) {
       ${isU1011 ? '' : `<div class="score"><span class="for">${match.scoreNous != null ? match.scoreNous : '—'}</span> : <span class="against">${match.scoreAdv != null ? match.scoreAdv : '—'}</span></div>`}
     </div>
 
-    ${isU1011 ? `
+    ${noTit ? `
     <div class="lineup-grid" style="grid-template-columns:1fr;">
       <div class="lineup-col">
         <h4>Joueurs convoqués (${convoques.length})</h4>
@@ -2707,6 +2825,7 @@ function computeYouthMatchStats(key, roster) {
       if (!(team in teamMatchCounts)) { teamMatchCounts[team] = 0; internalTeams.push(team); }
       teamMatchCounts[team]++;
     });
+    (YOUTH_FIXED_TEAMS[key] || []).forEach(t => { if (!(t in teamMatchCounts)) { teamMatchCounts[t] = 0; internalTeams.push(t); } });
     internalTeams.sort();
   }
 
@@ -2763,7 +2882,7 @@ function renderYouthJoueurs(key) {
       return aFirst.localeCompare(bFirst);
     });
 
-  const showCartons = key !== 'u1011';
+  const showCartons = key === 'u1415';
 
   const baseCols = [
     { label: 'Joueur' },
